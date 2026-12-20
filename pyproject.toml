@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastapi_otel_common"
-version = "0.2.0"
+version = "0.2.1"
 authors = [
   { name="Ramasubramanian Meenakshisundaram", email="vinothsubramanian@gmail.com" },
 ]
@@ -36,12 +36,12 @@ dependencies = [
     "opentelemetry-exporter-otlp>=1.30.0",
     "opentelemetry-instrumentation-fastapi>=0.50b0",
     "opentelemetry-instrumentation-logging>=0.50b0",
-    "opentelemetry-sdk>=1.30.0",
+    "opentelemetry-sdk>=1.30.0,<1.46",
     "psycopg2-binary>=2.9.11",
     "psycopg>=3.2.9",
     "pyjwt>=2.10.1",
     "slowapi>=0.1.9",
-    "sqlalchemy>=2.0.43",
+    "sqlalchemy[asyncio]>=2.0.43",
 ]
 
 [project.optional-dependencies]
