@@ -6,16 +6,14 @@ Provides Kubernetes-compatible health probes:
 - /livez: Alias for liveness probe
 - /startupz: Startup probe - indicates if the application has started successfully
 """
-import asyncio
 from datetime import datetime
 from typing import Any, Dict, List
 
-import httpx
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..core.config import DB_HOST, DB_NAME, DB_PORT, OIDC_DISCOVERY_URL
+from ..core.config import DB_HOST, DB_NAME, DB_PORT
 from ..database.db import get_db_session_with_async_context
 from ..logging.logger import get_logger
 
@@ -61,30 +59,6 @@ async def check_database() -> Dict[str, Any]:
         }
 
 
-async def check_oidc_provider() -> Dict[str, Any]:
-    """Check OIDC provider connectivity.
-    
-    Returns:
-        dict: OIDC provider health status
-    """
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(OIDC_DISCOVERY_URL)
-            response.raise_for_status()
-            return {
-                "status": "healthy",
-                "url": OIDC_DISCOVERY_URL,
-                "response_time_ms": int(response.elapsed.total_seconds() * 1000),
-            }
-    except Exception as e:
-        logger.exception(f"OIDC provider health check failed: {str(e)}")
-        return {
-            "status": "unhealthy",
-            "error": str(e),
-            "url": OIDC_DISCOVERY_URL,
-        }
-
-
 @router.get("/healthz")
 @router.get("/livez")
 async def liveness() -> dict:
@@ -103,43 +77,21 @@ async def liveness() -> dict:
 async def readiness(response: Response) -> dict:
     """Readiness probe endpoint.
     
-    Indicates whether the application is ready to accept traffic. Checks all
-    critical dependencies including database and authentication provider.
+    Indicates whether the application is ready to accept traffic. Only the
+    database is checked.
     
     Args:
         response: FastAPI response object to set status code
         
     Returns:
-        dict: Detailed readiness status
+        dict: Readiness status per dependency
     """
-    checks = {}
-    all_healthy = True
-    
-    # Run all health checks in parallel
-    db_check, oidc_check = await asyncio.gather(
-        check_database(),
-        check_oidc_provider(),
-        return_exceptions=True
-    )
-    
-    # Process database check
-    if isinstance(db_check, Exception):
-        checks["database"] = {"status": "unhealthy", "error": str(db_check)}
-        all_healthy = False
-    else:
-        checks["database"] = db_check
-        if db_check["status"] != "healthy":
-            all_healthy = False
-    
-    # Process OIDC check
-    if isinstance(oidc_check, Exception):
-        checks["oidc_provider"] = {"status": "unhealthy", "error": str(oidc_check)}
-        all_healthy = False
-    else:
-        checks["oidc_provider"] = oidc_check
-        if oidc_check["status"] != "healthy":
-            all_healthy = False
-    
+    # Only the database is checked: probing the identity provider would tie readiness to it.
+    # This endpoint is unauthenticated, so report status only. The check logs the details.
+    db_status = (await check_database())["status"]
+    checks = {"database": {"status": db_status}}
+    all_healthy = db_status == "healthy"
+
     # Set appropriate status code
     if not all_healthy:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

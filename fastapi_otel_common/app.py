@@ -307,17 +307,6 @@ def create_app(**kwargs: Any) -> FastAPI:
 
     return app
 
-    # Setup components in order
-    _setup_instrumentation(app)  # Must be first to capture full request time
-    _setup_rate_limiting(app)
-    _setup_middleware(app)
-    _setup_exception_handlers(app)
-    
-    # Include routers
-    app.include_router(health.router)
-
-    return app
-
 
 def _setup_instrumentation(app: FastAPI) -> None:
     """Instrument FastAPI application with OpenTelemetry.

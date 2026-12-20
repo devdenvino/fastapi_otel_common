@@ -2,6 +2,7 @@
 
 Provides JWT token validation and user extraction from OIDC providers.
 """
+import asyncio
 import ssl
 from typing import Callable, Dict, List, Optional, Union
 
@@ -12,16 +13,17 @@ from fastapi.security import (
     OAuth2AuthorizationCodeBearer,
 )
 from jwt import InvalidTokenError
-from jwt import PyJWKClient
+from jwt import PyJWKClient, PyJWKClientConnectionError
 from jwt import decode as jwt_decode
 
 from ..core.config import (
     JWT_LEEWAY,
-    OIDC_AUDIENCE,
+    OIDC_AUDIENCES,
     OIDC_AUTH_URL,
     OIDC_CLIENT_ID,
     OIDC_ISSUER,
     OIDC_JWKS_URI,
+    OIDC_REQUIRE_ACCESS_TOKEN,
     OIDC_TOKEN_URL,
     OIDC_USER_ID_CLAIM,
     OIDC_USER_NAME_CLAIM,
@@ -61,6 +63,16 @@ id_token_scheme = HTTPBearer(
 # For backward compatibility
 oauth2_scheme = auth_token_scheme
 
+# One client per process so its signing-key cache survives between requests.
+_jwks_client: Optional[PyJWKClient] = None
+
+
+def _get_jwks_client() -> PyJWKClient:
+    global _jwks_client
+    if _jwks_client is None:
+        _jwks_client = PyJWKClient(OIDC_JWKS_URI, ssl_context=ssl_context)
+    return _jwks_client
+
 
 async def validate_token_and_get_user(
     token: str, optional: bool = False
@@ -83,20 +95,22 @@ async def validate_token_and_get_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        jwks_client = PyJWKClient(OIDC_JWKS_URI, ssl_context=ssl_context)
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
-        
-        # Allow both standard audience and client ID (typical for ID tokens)
-        allowed_audiences = [OIDC_AUDIENCE, OIDC_CLIENT_ID]
+        # Fetching keys is blocking I/O on a cache miss, so keep it off the event loop.
+        signing_key = await asyncio.to_thread(
+            _get_jwks_client().get_signing_key_from_jwt, token
+        )
         
         payload = jwt_decode(
             token,
             signing_key.key,
             algorithms=TOKEN_ALGORITHMS,
-            audience=allowed_audiences,
+            audience=OIDC_AUDIENCES,
             issuer=OIDC_ISSUER,
             leeway=JWT_LEEWAY,  # Allow configurable clock skew between issuer and validator
         )
+
+        if OIDC_REQUIRE_ACCESS_TOKEN and payload.get("typ") != "Bearer":
+            raise InvalidTokenError("Not an access token")
 
         username: str = payload.get(OIDC_USER_NAME_CLAIM, "")
         if not username and not optional:
@@ -141,8 +155,16 @@ async def validate_token_and_get_user(
         )
         return user
 
+    except PyJWKClientConnectionError as e:
+        # Not the caller's fault: a 401 here would sign users out during an IdP outage.
+        logger.error(f"Cannot fetch signing keys: {e}")
+        if not optional:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication provider unavailable",
+            ) from e
     except InvalidTokenError as e:
-        logger.exception(f"Invalid Token: {e}")
+        logger.warning(f"Invalid token: {e}")
         if not optional:
             raise credentials_exception
     except Exception as e:

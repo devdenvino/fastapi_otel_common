@@ -99,7 +99,7 @@ OIDC_DISCOVERY_URL=https://auth.example.com/.well-known/openid-configuration
 ```bash
 OIDC_ISSUER=https://auth.example.com/realms/organization
 OIDC_CLIENT_ID=my-client-id
-OIDC_AUDIENCE=account
+OIDC_AUDIENCE=account  # comma-separated; prefer your API's own audience over "account"
 SWAGGER_CLIENT_ID=my-swagger-client-id
 TOKEN_ALGORITHMS=RS256
 ```

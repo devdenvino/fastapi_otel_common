@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - Unreleased
+
+### Changed (check before upgrading)
+
+- `OIDC_AUDIENCE` accepts a comma-separated list. `OIDC_CLIENT_ID` is still accepted as an audience.
+- `/readyz` checks only the database and returns only its status. It no longer contacts the identity provider.
+- A failure to fetch signing keys returns 503 instead of 401.
+- The `http.route` metric label is now the route template (`unmatched` when no route matches). `http.server.active_requests` has no route label. Update dashboards that filter on raw paths.
+
+### Added
+
+- `OIDC_REQUIRE_ACCESS_TOKEN` (default off) rejects tokens whose `typ` claim is not `Bearer`. It will default to on in a later release.
+- A startup warning when the `account` audience is accepted. It will be refused in a later release.
+
+### Fixed
+
+- Signing keys are cached per process instead of being fetched on every request, and the fetch no longer blocks the event loop.
+- Migrations no longer print the database password.
+- Removed unreachable code in `create_app`.
+
 ## [0.1.5] - 2026-02-12
 
 ### Fixed

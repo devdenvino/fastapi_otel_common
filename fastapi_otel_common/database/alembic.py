@@ -9,9 +9,13 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.schema import MetaData
 
+from ..logging.logger import get_logger
 from .db import SQLALCHEMY_DATABASE_URI_SYNC
+
+logger = get_logger(__name__)
 
 # Alembic Config object, provides access to the .ini file values.
 config = context.config
@@ -66,7 +70,8 @@ def run_migrations_online(target_metadata: MetaData) -> None:
 
     alembic_config = config.get_section(config.config_ini_section, {}) or {}
     alembic_config["sqlalchemy.url"] = SQLALCHEMY_DATABASE_URI_SYNC
-    print(f"Connecting to {alembic_config['sqlalchemy.url']}")
+    safe_url = make_url(SQLALCHEMY_DATABASE_URI_SYNC).render_as_string(hide_password=True)
+    logger.info(f"Connecting to {safe_url}")
 
     connectable = engine_from_config(
         alembic_config,

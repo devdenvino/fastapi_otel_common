@@ -55,7 +55,7 @@ OIDC_AUTH_URL=https://auth.example.com/realms/organization/protocol/openid-conne
 
 # Client configuration
 OIDC_CLIENT_ID=my-client-id
-OIDC_AUDIENCE=account
+OIDC_AUDIENCE=account  # comma-separated; prefer your API's own audience over "account"
 SWAGGER_CLIENT_ID=my-swagger-client-id
 
 # Token configuration

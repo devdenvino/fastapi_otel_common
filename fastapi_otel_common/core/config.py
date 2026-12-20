@@ -58,6 +58,15 @@ OIDC_AUTH_URL = oidc_config.get(
 
 OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "client_id")
 OIDC_AUDIENCE = os.getenv("OIDC_AUDIENCE", "account")
+# Accepted `aud` values: the comma-separated OIDC_AUDIENCE entries plus the client ID.
+OIDC_AUDIENCES = [a.strip() for a in OIDC_AUDIENCE.split(",") if a.strip()] + [OIDC_CLIENT_ID]
+if "account" in OIDC_AUDIENCES:
+    logging.warning(
+        "OIDC_AUDIENCE accepts 'account', so tokens issued for other realm clients are accepted. "
+        "Add an audience mapper in the identity provider and set OIDC_AUDIENCE to this API."
+    )
+# Reject tokens whose `typ` claim is not "Bearer" (Keycloak ID tokens use "ID").
+OIDC_REQUIRE_ACCESS_TOKEN = os.getenv("OIDC_REQUIRE_ACCESS_TOKEN", "False").lower() in ("true", "1", "t")
 SWAGGER_CLIENT_ID = os.getenv("SWAGGER_CLIENT_ID", OIDC_CLIENT_ID)
 ALLOWED_ORIGINS = [o.strip()
                    for o in os.getenv("ALLOWED_ORIGINS", "*").split(",")]

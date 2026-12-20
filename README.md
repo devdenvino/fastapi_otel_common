@@ -123,7 +123,7 @@ Kubernetes-compatible health probes are automatically included:
 ```python
 # GET /healthz  - Liveness probe
 # GET /livez    - Liveness probe (alias)
-# GET /readyz   - Readiness probe (checks DB and OIDC)
+# GET /readyz   - Readiness probe (checks the database)
 # GET /startupz - Startup probe
 ```
 

@@ -39,10 +39,9 @@ livenessProbe:
 
 ### Readiness Probe: `/readyz`
 
-Indicates whether the application is ready to accept traffic. Checks all critical dependencies:
+Indicates whether the application is ready to accept traffic. Checks the database only and reports status only:
 
 - **Database connectivity**: Can the app connect to PostgreSQL?
-- **OIDC provider**: Is the authentication server reachable?
 
 **Response (200 OK - All healthy)**:
 ```json
@@ -51,15 +50,7 @@ Indicates whether the application is ready to accept traffic. Checks all critica
   "timestamp": "2026-01-20T10:30:00.000000",
   "checks": {
     "database": {
-      "status": "healthy",
-      "host": "localhost",
-      "port": "5432",
-      "database": "mydb"
-    },
-    "oidc_provider": {
-      "status": "healthy",
-      "url": "https://auth.example.com/.well-known/openid-configuration",
-      "response_time_ms": 45
+      "status": "healthy"
     }
   }
 }
@@ -72,16 +63,7 @@ Indicates whether the application is ready to accept traffic. Checks all critica
   "timestamp": "2026-01-20T10:30:00.000000",
   "checks": {
     "database": {
-      "status": "unhealthy",
-      "error": "connection timeout",
-      "host": "localhost",
-      "port": "5432",
-      "database": "mydb"
-    },
-    "oidc_provider": {
-      "status": "healthy",
-      "url": "https://auth.example.com/.well-known/openid-configuration",
-      "response_time_ms": 42
+      "status": "unhealthy"
     }
   }
 }

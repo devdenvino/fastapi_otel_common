@@ -107,11 +107,13 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         
         # Track active requests
         # Convert to tuple of tuples for OpenTelemetry compatibility
-        labels = {
-            "http.method": request.method,
-            "http.route": request.url.path,
-        }
+        # The route is not known until routing has run, so no route label here.
+        labels = {"http.method": request.method}
         http_active_requests.add(1, labels)
+
+        def route_label() -> str:
+            # The template, never the raw path: raw paths create unbounded series.
+            return getattr(request.scope.get("route"), "path", "unmatched")
         
         try:
             response = await call_next(request)
@@ -126,7 +128,7 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             # Convert to tuple of tuples for OpenTelemetry compatibility
             metric_labels = {
                 "http.method": request.method,
-                "http.route": request.url.path,
+                "http.route": route_label(),
                 "http.status_code": str(response.status_code),
             }
             
@@ -146,7 +148,7 @@ class MetricsMiddleware(BaseHTTPMiddleware):
             # Convert to tuple of tuples for OpenTelemetry compatibility
             error_labels = {
                 "http.method": request.method,
-                "http.route": request.url.path,
+                "http.route": route_label(),
                 "http.status_code": "500",
             }
             http_request_counter.add(1, error_labels)
