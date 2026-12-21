@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-21
+### Fixed
+- `[tracing]` extra caps `sqlalchemy<2.1`: the SQLAlchemy instrumentor rejects 2.1 and logged an error on every start.
+- `instrument_clients()` no longer reports a skipped instrumentor as active.
 ## [0.3.0] - 2026-12-21
 ### Changed (check before upgrading)
 - `create_app()` now calls `setup_logger()`. stdout logs are JSON lines with `trace_id`, `span_id`, `service` and `extra` fields. `LOG_FORMAT=console` restores coloured text.

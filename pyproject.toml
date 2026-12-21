@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastapi_otel_common"
-version = "0.3.0"
+version = "0.3.1"
 authors = [
   { name="Ramasubramanian Meenakshisundaram", email="vinothsubramanian@gmail.com" },
 ]
@@ -46,6 +46,7 @@ dependencies = [
 
 [project.optional-dependencies]
 tracing = [
+    "sqlalchemy>=2.0.43,<2.1",  # the instrumentor supports no newer release
     "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
     "opentelemetry-instrumentation-httpx>=0.50b0",
     "opentelemetry-instrumentation-celery>=0.50b0",

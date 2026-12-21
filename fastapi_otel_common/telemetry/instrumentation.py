@@ -30,7 +30,7 @@ def _instrument(name: str, **kwargs: Any) -> bool:
     if not instrumentor.is_instrumented_by_opentelemetry:
         # Unsupported library versions are logged and skipped by the instrumentor itself.
         instrumentor.instrument(**kwargs)
-    return True
+    return instrumentor.is_instrumented_by_opentelemetry
 
 
 def instrument_clients(*, celery: bool = False) -> None:
