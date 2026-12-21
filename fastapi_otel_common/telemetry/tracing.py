@@ -3,23 +3,14 @@
 Provides distributed tracing with automatic context propagation and metrics collection.
 """
 import os
-import traceback
-from typing import Callable
-
-from fastapi import Request
-from fastapi.responses import JSONResponse
-from jwt import decode as jwt_decode, PyJWTError
 from opentelemetry import trace, metrics
-from opentelemetry.context import attach, detach
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-from opentelemetry.propagate import extract
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.trace import Status, StatusCode
 
 from ..logging.logger import get_logger
 
@@ -42,7 +33,9 @@ def setup_tracer() -> None:
     - OTEL_BSP_SCHEDULE_DELAY: Delay between exports in milliseconds (default: 5000)
     """
     global _tracer_provider
-    
+    if _tracer_provider is not None:
+        return  # already configured; the global provider can be set only once
+
     service_name = os.getenv("SERVICE_NAME", "changeme")
     service_version = os.getenv("SERVICE_VERSION", "changeme")
     resource = Resource.create(
@@ -139,7 +132,9 @@ def setup_metrics() -> None:
     - OTEL_METRIC_EXPORT_TIMEOUT: Export timeout in milliseconds (default: 5000)
     """
     global _meter_provider
-    
+    if _meter_provider is not None:
+        return
+
     service_name = os.getenv("SERVICE_NAME", "changeme")
     service_version = os.getenv("SERVICE_VERSION", "changeme")
     resource = Resource.create(
@@ -253,60 +248,3 @@ http_active_requests = meter.create_up_down_counter(
     description="Number of active HTTP requests",
     unit="1"
 )
-
-
-async def trace_exceptions_middleware(request: Request, call_next: Callable):
-    """Middleware to trace requests with distributed tracing.
-    
-    Note: Exception handling is delegated to global exception handlers
-    to avoid redundancy and respect DEBUG settings.
-    
-    Args:
-        request: Incoming FastAPI request
-        call_next: Next middleware in the chain
-        
-    Returns:
-        Response from the application
-    """
-    # Extract context from incoming headers
-    carrier = dict(request.headers)
-    ctx = extract(carrier)
-
-    # Attach the extracted context to the current execution
-    token = attach(ctx)
-
-    try:
-        with tracer.start_as_current_span(
-            f"{request.method} {request.url.path}"
-        ) as span:
-            # Add user info from JWT
-            auth_header = request.headers.get("Authorization")
-            if auth_header and auth_header.startswith("Bearer "):
-                auth_token = auth_header.split(" ")[1]
-                try:
-                    payload = jwt_decode(auth_token, options={"verify_signature": False})
-                    if "preferred_username" in payload:
-                        span.set_attribute("enduser.id", payload["preferred_username"])
-                except PyJWTError:
-                    pass  # Ignore invalid tokens
-
-            response = await call_next(request)
-
-            if response.status_code >= 400:
-                span.set_status(
-                    Status(StatusCode.ERROR, f"HTTP {response.status_code}")
-                )
-
-            return response
-    except Exception as exc:
-        # Record the exception in the span for tracing
-        with tracer.start_as_current_span(
-            f"{request.method} {request.url.path}"
-        ) as span:
-            span.record_exception(exc)
-            span.set_status(Status(StatusCode.ERROR, f"An error occurred: {exc}"))
-        
-        # Re-raise to let global exception handlers handle it
-        raise
-    finally:
-        detach(token)
