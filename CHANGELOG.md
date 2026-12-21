@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-21
+### Fixed
+- A failing `field_validator` or `model_validator` returned a 500 instead of a 422: the error list carried the raw exception, which the JSON response could not encode.
 ## [0.3.1] - 2026-12-21
 ### Fixed
 - `[tracing]` extra caps `sqlalchemy<2.1`: the SQLAlchemy instrumentor rejects 2.1 and logged an error on every start.

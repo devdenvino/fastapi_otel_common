@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Optional
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -243,7 +244,7 @@ def _setup_exception_handlers(app: FastAPI) -> None:
             status_code=422,
             content={
                 "detail": "Validation error",
-                "errors": exc.errors(),
+                "errors": jsonable_encoder(exc.errors()),
                 "request_id": getattr(request.state, "request_id", None)
             }
         )
