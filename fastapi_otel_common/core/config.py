@@ -4,6 +4,7 @@ Loads configuration from environment variables with sensible defaults.
 """
 import logging
 import os
+import time
 from typing import Any, Dict, List
 
 import httpx
@@ -16,45 +17,58 @@ APP_VERSION = os.getenv("APP_VERSION", "1.0")
 DEBUG = os.getenv("DEBUG", "False").lower() in ("true", "1", "t")
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+# "json" (one object per line, for collectors) or "console" (coloured, for development)
+LOG_FORMAT = os.getenv("LOG_FORMAT", "json").lower()
 
 # OIDC Configuration
 # SSL verification for OIDC/Auth server calls (default: True)
 SSL_VERIFY = os.getenv("SSL_VERIFY", "True").lower() in ("true", "1", "t")
 
-# Fetch OIDC configuration from discovery URL
-OIDC_DISCOVERY_URL = os.getenv("OIDC_DISCOVERY_URL")
-if not OIDC_DISCOVERY_URL:
-    OIDC_ISSUER_URL = os.getenv(
-        "OIDC_ISSUER", "http://auth.com/realms/organization"
-    ).rstrip("/")
-    OIDC_DISCOVERY_URL = f"{OIDC_ISSUER_URL}/.well-known/openid-configuration"
+# Discovery runs on first use of an endpoint setting below, never at import.
+OIDC_DISCOVERY_URL = os.getenv("OIDC_DISCOVERY_URL") or (
+    os.getenv("OIDC_ISSUER", "http://auth.com/realms/organization").rstrip("/")
+    + "/.well-known/openid-configuration"
+)
+_OIDC_RETRY_SECONDS = 60
+_oidc_state: Dict[str, Any] = {"at": None, "doc": {}}
+_OIDC_ENDPOINTS = ("OIDC_ISSUER", "OIDC_JWKS_URI", "OIDC_TOKEN_URL", "OIDC_AUTH_URL")
 
-oidc_config: Dict[str, Any] = {}
-try:
-    with httpx.Client(timeout=10.0, verify=SSL_VERIFY) as client:
-        discovery_response = client.get(OIDC_DISCOVERY_URL)
-        discovery_response.raise_for_status()
-        oidc_config = discovery_response.json()
-except (httpx.RequestError, httpx.HTTPStatusError) as e:
-    # Use logging instead of print for production readiness
-    logging.warning(
-        f"Failed to fetch OIDC discovery document from {OIDC_DISCOVERY_URL}: {e}. "
-        "Using default OIDC configuration."
-    )
-    oidc_config = {}
 
-OIDC_ISSUER = oidc_config.get(
-    "issuer", os.getenv("OIDC_ISSUER", "http://auth.com/realms/organization")
-)
-OIDC_JWKS_URI = oidc_config.get(
-    "jwks_uri", f"{OIDC_ISSUER}/protocol/openid-connect/certs"
-)
-OIDC_TOKEN_URL = oidc_config.get(
-    "token_endpoint", f"{OIDC_ISSUER}/protocol/openid-connect/token"
-)
-OIDC_AUTH_URL = oidc_config.get(
-    "authorization_endpoint", f"{OIDC_ISSUER}/protocol/openid-connect/auth"
-)
+def _oidc_document() -> Dict[str, Any]:
+    """Discovery document, fetched once; a failed fetch is retried after a minute."""
+    at, doc = _oidc_state["at"], _oidc_state["doc"]
+    if at is not None and (doc or time.monotonic() - at < _OIDC_RETRY_SECONDS):
+        return doc
+    try:
+        with httpx.Client(timeout=10.0, verify=SSL_VERIFY) as client:
+            response = client.get(OIDC_DISCOVERY_URL)
+            response.raise_for_status()
+            doc = response.json()
+    except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as e:
+        logging.warning(
+            f"Failed to fetch OIDC discovery document from {OIDC_DISCOVERY_URL}: {e}. "
+            "Using endpoints derived from OIDC_ISSUER."
+        )
+        doc = {}
+    _oidc_state.update(at=time.monotonic(), doc=doc)
+    return doc
+
+
+def __getattr__(name: str) -> str:
+    """Resolve OIDC_ISSUER, OIDC_JWKS_URI, OIDC_TOKEN_URL and OIDC_AUTH_URL on first access."""
+    if name not in _OIDC_ENDPOINTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    doc = _oidc_document()
+    issuer = doc.get("issuer", os.getenv("OIDC_ISSUER", "http://auth.com/realms/organization"))
+    return {
+        "OIDC_ISSUER": issuer,
+        "OIDC_JWKS_URI": doc.get("jwks_uri", f"{issuer}/protocol/openid-connect/certs"),
+        "OIDC_TOKEN_URL": doc.get("token_endpoint", f"{issuer}/protocol/openid-connect/token"),
+        "OIDC_AUTH_URL": doc.get(
+            "authorization_endpoint", f"{issuer}/protocol/openid-connect/auth"
+        ),
+    }[name]
+
 
 OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "client_id")
 OIDC_AUDIENCE = os.getenv("OIDC_AUDIENCE", "account")

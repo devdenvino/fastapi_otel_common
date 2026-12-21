@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Changed (check before upgrading)
+- `create_app()` now calls `setup_logger()`. stdout logs are JSON lines with `trace_id`, `span_id`, `service` and `extra` fields. `LOG_FORMAT=console` restores coloured text.
+- logs go to OTLP only when `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. no localhost default.
+- one server span per request (FastAPI instrumentation). `trace_exceptions_middleware` removed. `enduser.id` set only from a verified token.
+- OIDC discovery runs on first use, not at import. failed fetch retried after 60 s.
+- `OIDC_ISSUER`, `OIDC_JWKS_URI`, `OIDC_TOKEN_URL`, `OIDC_AUTH_URL` read as `config.<NAME>` (module attribute, resolved lazily). `from ...config import OIDC_ISSUER` still works but resolves at that import.
+### Added
+- `[tracing]` extra: SQLAlchemy and httpx spans in `create_app()`; `setup_worker_telemetry()` adds Celery for worker processes.
+- `shutdown_logger()`.
+### Fixed
+- rate limiting enforced: Redis limiter attached (was never added), in-memory `RateLimitMiddleware` added when backend is `memory`.
+- `setup_tracer()` / `setup_metrics()` no-op when already configured.
 ## [0.2.1] - 2026-12-21
 
 ### Fixed

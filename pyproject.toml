@@ -45,6 +45,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+tracing = [
+    "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
+    "opentelemetry-instrumentation-httpx>=0.50b0",
+    "opentelemetry-instrumentation-celery>=0.50b0",
+]
 redis = [
     "redis>=5.0.0",
 ]

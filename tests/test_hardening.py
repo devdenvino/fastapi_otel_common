@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from fastapi_otel_common.core import config
 from fastapi_otel_common.core.middleware import MetricsMiddleware
 from fastapi_otel_common.routes import health
 from fastapi_otel_common.security import auth
@@ -27,7 +28,8 @@ def jwks(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     factory.return_value.get_signing_key_from_jwt.return_value.key = KEY.public_key()
     monkeypatch.setattr(auth, "PyJWKClient", factory)
     monkeypatch.setattr(auth, "_jwks_client", None, raising=False)
-    monkeypatch.setattr(auth, "OIDC_ISSUER", ISSUER)
+    # setitem, so undo removes the key and discovery stays lazy for later tests
+    monkeypatch.setitem(config.__dict__, "OIDC_ISSUER", ISSUER)
     monkeypatch.setattr(auth, "OIDC_AUDIENCES", ["my-api", "other-api"])
     monkeypatch.setattr(auth, "OIDC_CLIENT_ID", "my-client", raising=False)
     monkeypatch.setattr(auth, "OIDC_REQUIRE_ACCESS_TOKEN", False, raising=False)

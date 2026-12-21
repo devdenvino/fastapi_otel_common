@@ -31,18 +31,16 @@ from .core.config import (
 from .core.middleware import (
     LoggingMiddleware,
     MetricsMiddleware,
+    RateLimitMiddleware,
     RequestIDMiddleware,
     SecurityHeadersMiddleware,
 )
-from .logging.logger import get_logger
+from .logging.logger import get_logger, setup_logger
 from .routes import health
-from .telemetry.tracing import setup_tracer, setup_metrics, trace_exceptions_middleware
+from .telemetry.instrumentation import instrument_clients
+from .telemetry.tracing import setup_tracer, setup_metrics
 
 logger = get_logger(__name__)
-
-# Global Redis rate limiter instance
-_redis_rate_limiter: Optional[Any] = None
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -62,22 +60,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     Yields:
         None
     """
-    global _redis_rate_limiter
-    
     # Startup
     logger.info("Application startup initiated")
     
+    redis_limiter = None
     try:
-        # Initialize Redis rate limiter if configured
-        if ENABLE_RATE_LIMIT_MIDDLEWARE and RATE_LIMITER_BACKEND == "redis":
-            from .ratelimit.redis import RedisRateLimiter
-            
-            _redis_rate_limiter = RedisRateLimiter(
-                redis_url=REDIS_URL,
-                per_minute=RATE_LIMIT_PER_MINUTE,
-                per_hour=RATE_LIMIT_PER_HOUR,
-            )
-            await _redis_rate_limiter.connect()
+        # The limiter object was created with the app; connect it now.
+        redis_limiter = getattr(app.state, "redis_rate_limiter", None)
+        if redis_limiter:
+            await redis_limiter.connect()
             logger.info("Redis rate limiter initialized")
         
         # Mark startup as complete for health checks
@@ -96,8 +87,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         otlp_logger.setLevel(logging.CRITICAL)
         
         # Cleanup Redis connection
-        if _redis_rate_limiter:
-            await _redis_rate_limiter.disconnect()
+        if redis_limiter:
+            await redis_limiter.disconnect()
             logger.info("Redis rate limiter disconnected")
         
         # Shutdown OpenTelemetry metrics with timeout
@@ -112,8 +103,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             shutdown_timeout = int(os.getenv("OTEL_SHUTDOWN_TIMEOUT", "3000"))
             shutdown_tracer(timeout_millis=shutdown_timeout)
         
+        from .logging.logger import shutdown_logger
+        shutdown_logger()
+
         # Brief sleep to allow background exporter threads to finish
-        import asyncio
         import time
         time.sleep(0.2)
         
@@ -187,17 +180,28 @@ def _setup_middleware(app: FastAPI) -> None:
     Args:
         app: FastAPI application instance
     """
-    global _redis_rate_limiter
-    
     # 1. Security headers (outermost)
     if ENABLE_SECURITY_HEADERS_MIDDLEWARE:
         app.add_middleware(SecurityHeadersMiddleware)
     
-    # 2. Redis rate limiting (if configured)
-    if ENABLE_RATE_LIMIT_MIDDLEWARE and RATE_LIMITER_BACKEND == "redis" and _redis_rate_limiter:
-        from .ratelimit.redis import RedisRateLimitMiddleware
-        app.add_middleware(RedisRateLimitMiddleware, limiter=_redis_rate_limiter)
-        logger.info("Redis rate limiting middleware added")
+    # 2. Rate limiting. Redis limiters are connected by the lifespan; with a custom
+    # lifespan the caller must connect app.state.redis_rate_limiter.
+    if ENABLE_RATE_LIMIT_MIDDLEWARE:
+        if RATE_LIMITER_BACKEND == "redis":
+            from .ratelimit.redis import RedisRateLimiter, RedisRateLimitMiddleware
+
+            app.state.redis_rate_limiter = RedisRateLimiter(
+                redis_url=REDIS_URL,
+                per_minute=RATE_LIMIT_PER_MINUTE,
+                per_hour=RATE_LIMIT_PER_HOUR,
+            )
+            app.add_middleware(RedisRateLimitMiddleware, limiter=app.state.redis_rate_limiter)
+        else:
+            app.add_middleware(
+                RateLimitMiddleware,
+                requests_per_minute=RATE_LIMIT_PER_MINUTE,
+                requests_per_hour=RATE_LIMIT_PER_HOUR,
+            )
     
     # 3. Metrics collection (after rate limiting)
     if ENABLE_OTEL_METRICS:
@@ -219,9 +223,6 @@ def _setup_middleware(app: FastAPI) -> None:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    # Tracing middleware
-    app.middleware("http")(trace_exceptions_middleware)
 
 
 def _setup_exception_handlers(app: FastAPI) -> None:
@@ -281,6 +282,7 @@ def create_app(**kwargs: Any) -> FastAPI:
     Returns:
         Configured FastAPI application instance
     """
+    setup_logger()
     setup_tracer()
     
     # Initialize metrics if enabled
@@ -315,4 +317,6 @@ def _setup_instrumentation(app: FastAPI) -> None:
         app: FastAPI application instance to instrument
     """
     if ENABLE_OTEL_INSTRUMENTATION:
+        # The only server span: FastAPIInstrumentor makes it, and joins an incoming trace.
         FastAPIInstrumentor.instrument_app(app)
+        instrument_clients()

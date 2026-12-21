@@ -2,11 +2,12 @@
 
 Provides OpenTelemetry tracing configuration.
 """
-from .tracing import setup_tracer, trace_exceptions_middleware, tracer
+from .instrumentation import instrument_clients, setup_worker_telemetry
+from .tracing import setup_tracer, tracer
 
 __all__ = [
+    "instrument_clients",
     "setup_tracer",
-    "trace_exceptions_middleware",
+    "setup_worker_telemetry",
     "tracer",
 ]
- 

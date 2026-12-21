@@ -3,11 +3,13 @@
 Provides structured logging with OTLP export capabilities and rich formatting.
 """
 import inspect
+import json
 import logging
 import os
 import sys
+import traceback
 from functools import wraps
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, Awaitable, Callable, Optional, TypeVar
 
 from loguru import logger
 from opentelemetry import trace as otel_trace
@@ -16,7 +18,7 @@ from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 
-from ..core.config import LOG_LEVEL
+from ..core.config import LOG_FORMAT, LOG_LEVEL
 
 # Type variable for decorated function
 F = TypeVar('F', bound=Callable[..., Awaitable[Any]])
@@ -38,83 +40,132 @@ class InterceptHandler(logging.Handler):
 
         logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
 
+_log_provider: Optional[LoggerProvider] = None
+
+
+def _patch_record(record: dict) -> None:
+    """Add trace context and service name to every record, whichever logger wrote it."""
+    ctx = otel_trace.get_current_span().get_span_context()
+    extra = record["extra"]
+    extra["trace_id"] = format(ctx.trace_id, "032x") if ctx.is_valid else "0" * 32
+    extra["span_id"] = format(ctx.span_id, "016x") if ctx.is_valid else "0" * 16
+    extra["service"] = os.getenv("SERVICE_NAME", "changeme")
+
+
+def _json_sink(message: Any) -> None:
+    """Write one JSON object per line to stdout."""
+    r = message.record
+    entry = {
+        "ts": r["time"].isoformat(),
+        "level": r["level"].name,
+        "logger": r["extra"].get("name", r["name"]),
+        "message": r["message"],
+        **{k: v for k, v in r["extra"].items() if k != "name"},
+    }
+    if r["exception"]:
+        entry["exception"] = "".join(
+            traceback.format_exception(
+                r["exception"].type, r["exception"].value, r["exception"].traceback
+            )
+        )
+    sys.stdout.write(json.dumps(entry, default=str) + "\n")
+    sys.stdout.flush()
+
+
+def _otel_sink(handler: logging.Handler) -> Callable[[Any], None]:
+    """Forward loguru records to an OTel handler with ``extra`` fields as attributes."""
+
+    def sink(message: Any) -> None:
+        r = message.record
+        exc = r["exception"]
+        std = logging.LogRecord(
+            name=r["extra"].get("name", r["name"]),
+            level=r["level"].no,
+            pathname=r["file"].path,
+            lineno=r["line"],
+            msg=r["message"],
+            args=(),
+            exc_info=(exc.type, exc.value, exc.traceback) if exc else None,
+            func=r["function"],
+        )
+        for key, value in r["extra"].items():
+            if key not in ("name", "trace_id", "span_id") and not hasattr(std, key):
+                setattr(std, key, value if isinstance(value, (str, int, float, bool)) else str(value))
+        handler.handle(std)
+
+    return sink
+
+
 def setup_logger(service_name: str = "my-service") -> Any:
-    """Configure and return a logger that exports logs to OTLP endpoint using Loguru.
-    
+    """Configure logging and return the loguru logger.
+
+    Always writes to stdout (JSON lines, or coloured text when ``LOG_FORMAT=console``)
+    with trace and span ids. Logs go to OTLP only when an endpoint is configured
+    (``OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`` or ``OTEL_EXPORTER_OTLP_ENDPOINT``).
+
     Args:
-        service_name: Name of the service for log identification
-        
-    Returns:
-        The configured loguru logger
+        service_name: Fallback service name when SERVICE_NAME is not set
     """
-    # Get service configuration from environment
+    global _log_provider
     service_name = os.getenv("SERVICE_NAME", service_name)
-    service_version = os.getenv("SERVICE_VERSION", "1.0.0")
-    otlp_endpoint = os.getenv(
-        "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317"
-    )
-    
-    # Define resource attributes
-    resource = Resource.create(
-        attributes={
-            "service.name": service_name,
-            "service.version": service_version
-        }
+    os.environ.setdefault("SERVICE_NAME", service_name)
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") or os.getenv(
+        "OTEL_EXPORTER_OTLP_ENDPOINT"
     )
 
-    # Configure LoggerProvider for OpenTelemetry
-    provider = LoggerProvider(resource=resource)
-    
-    # Configure OTLP exporter
-    # insecure=True is often needed for local testing without TLS
-    otlp_exporter = OTLPLogExporter(endpoint=otlp_endpoint, insecure=True)
-
-    # Attach processor
-    provider.add_log_record_processor(BatchLogRecordProcessor(otlp_exporter))
-
-    # Create handler for OpenTelemetry
-    # This handler will receive logs and export them via OTEL
-    otel_handler = LoggingHandler(logger_provider=provider)
-
-    # Configure Loguru
-    # Remove default handler
     logger.remove()
-    
-    # Define a filter/patcher to add trace context
-    def otel_patcher(record):
-        span_context = otel_trace.get_current_span().get_span_context()
-        if span_context.is_valid:
-            record["extra"]["trace_id"] = format(span_context.trace_id, "032x")
-            record["extra"]["span_id"] = format(span_context.span_id, "016x")
-        else:
-            record["extra"]["trace_id"] = "0" * 32
-            record["extra"]["span_id"] = "0" * 16
+    logger.configure(patcher=_patch_record)
 
-    # Add stdout handler with rich formatting including trace context
-    logger.add(
-        sys.stdout,
-        format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <magenta>trace_id={extra[trace_id]}</magenta> <magenta>span_id={extra[span_id]}</magenta> - <level>{message}</level>",
-        level=LOG_LEVEL,
-        colorize=True,
-    )
-    
-    # Configure the global logger with the patcher
-    global_logger = logger.patch(otel_patcher)
+    if LOG_FORMAT == "console":
+        logger.add(
+            sys.stdout,
+            format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <magenta>trace_id={extra[trace_id]}</magenta> - <level>{message}</level>",
+            level=LOG_LEVEL,
+            colorize=True,
+        )
+    else:
+        logger.add(_json_sink, level=LOG_LEVEL)
 
-    # Add OTEL sink
-    # Loguru can use a logging.Handler as a sink
-    global_logger.add(otel_handler, level=LOG_LEVEL)
+    if _log_provider is not None:
+        _log_provider.shutdown()
+        _log_provider = None
+    if endpoint:
+        resource = Resource.create(
+            attributes={
+                "service.name": service_name,
+                "service.version": os.getenv("SERVICE_VERSION", "1.0.0"),
+            }
+        )
+        _log_provider = LoggerProvider(resource=resource)
+        _log_provider.add_log_record_processor(
+            BatchLogRecordProcessor(
+                OTLPLogExporter(
+                    endpoint=endpoint,
+                    insecure=endpoint.startswith("http://"),
+                    # Short, so an unreachable collector cannot stall shutdown.
+                    timeout=int(os.getenv("OTEL_LOGS_EXPORT_TIMEOUT", "3000")) // 1000,
+                )
+            )
+        )
+        logger.add(_otel_sink(LoggingHandler(logger_provider=_log_provider)), level=LOG_LEVEL)
 
-    # Optional: Intercept standard logging
     logging.basicConfig(handlers=[InterceptHandler()], level=0, force=True)
-    
-    # Ensure uvicorn logs are also intercepted if used
     for logger_name in ("uvicorn", "uvicorn.access", "uvicorn.error", "fastapi"):
         logging_logger = logging.getLogger(logger_name)
         logging_logger.handlers = [InterceptHandler()]
         logging_logger.propagate = False
 
-    return global_logger
+    return logger
+
+
+def shutdown_logger() -> None:
+    """Stop OTLP log export, if it was started; shutdown sends what is still queued."""
+    global _log_provider
+    if _log_provider is not None:
+        try:
+            _log_provider.shutdown()
+        finally:
+            _log_provider = None
 
 
 def get_logger(name: str) -> Any:

@@ -7,6 +7,8 @@ import ssl
 from typing import Callable, Dict, List, Optional, Union
 
 from fastapi import Depends, HTTPException, status
+from fastapi.openapi.models import OAuth2 as OAuth2Model
+from fastapi.openapi.models import OAuthFlows as OAuthFlowsModel
 from fastapi.security import (
     HTTPAuthorizationCredentials,
     HTTPBearer,
@@ -16,15 +18,14 @@ from jwt import InvalidTokenError
 from jwt import PyJWKClient, PyJWKClientConnectionError
 from jwt import decode as jwt_decode
 
+from opentelemetry import trace
+
+from ..core import config
 from ..core.config import (
     JWT_LEEWAY,
     OIDC_AUDIENCES,
-    OIDC_AUTH_URL,
     OIDC_CLIENT_ID,
-    OIDC_ISSUER,
-    OIDC_JWKS_URI,
     OIDC_REQUIRE_ACCESS_TOKEN,
-    OIDC_TOKEN_URL,
     OIDC_USER_ID_CLAIM,
     OIDC_USER_NAME_CLAIM,
     SCOPES,
@@ -44,9 +45,28 @@ if not SSL_VERIFY:
     ssl_context.verify_mode = ssl.CERT_NONE
 
 # Auth Token scheme (standard OAuth2 Access Token flow)
-auth_token_scheme = OAuth2AuthorizationCodeBearer(
-    authorizationUrl=OIDC_AUTH_URL,
-    tokenUrl=OIDC_TOKEN_URL,
+class _LazyAuthCodeBearer(OAuth2AuthorizationCodeBearer):
+    """Reads the OIDC endpoints when the OpenAPI schema is built, not at import."""
+
+    @property
+    def model(self):  # type: ignore[override]
+        flows = OAuthFlowsModel(
+            authorizationCode={
+                "authorizationUrl": config.OIDC_AUTH_URL,
+                "tokenUrl": config.OIDC_TOKEN_URL,
+                "scopes": SCOPES,
+            }
+        )
+        return OAuth2Model(flows=flows, description=self._description)
+
+    @model.setter
+    def model(self, value):  # the base class assigns it in __init__
+        self._description = value.description
+
+
+auth_token_scheme = _LazyAuthCodeBearer(
+    authorizationUrl="",
+    tokenUrl="",
     scopes=SCOPES,
     scheme_name="AuthToken",
     description="Standard OAuth2 Access Token (Auth Flow)",
@@ -70,7 +90,7 @@ _jwks_client: Optional[PyJWKClient] = None
 def _get_jwks_client() -> PyJWKClient:
     global _jwks_client
     if _jwks_client is None:
-        _jwks_client = PyJWKClient(OIDC_JWKS_URI, ssl_context=ssl_context)
+        _jwks_client = PyJWKClient(config.OIDC_JWKS_URI, ssl_context=ssl_context)
     return _jwks_client
 
 
@@ -105,7 +125,7 @@ async def validate_token_and_get_user(
             signing_key.key,
             algorithms=TOKEN_ALGORITHMS,
             audience=OIDC_AUDIENCES,
-            issuer=OIDC_ISSUER,
+            issuer=config.OIDC_ISSUER,
             leeway=JWT_LEEWAY,  # Allow configurable clock skew between issuer and validator
         )
 
@@ -116,6 +136,9 @@ async def validate_token_and_get_user(
         if not username and not optional:
             raise credentials_exception
         userid: str = payload.get(OIDC_USER_ID_CLAIM, "")
+        # Only a verified token may label the span.
+        if username:
+            trace.get_current_span().set_attribute("enduser.id", username)
         
         # Extract roles from resource_access claim (Keycloak format)
         # Structure: {"client-id": {"roles": ["role1", "role2"]}}
